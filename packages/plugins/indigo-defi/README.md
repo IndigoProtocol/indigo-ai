@@ -10,6 +10,7 @@ DeFi skills for the [Indigo Protocol](https://indigoprotocol.io) on Cardano.
 | indigo-stability | Manage Stability Pool positions |
 | indigo-staking | Manage INDY staking positions |
 | indigo-redemption | Manage redemptions and ROB positions |
+| indigo-interest | Track and settle interest accruing on CDP debt |
 
 ## Install
 

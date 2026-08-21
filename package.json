@@ -12,9 +12,10 @@
     "publish:shared": "npm publish --workspace=@indigoprotocol/shared --access=public",
     "publish:defi": "npm publish --workspace=@indigoprotocol/indigo-defi --access=public",
     "publish:data": "npm publish --workspace=@indigoprotocol/indigo-data --access=public",
+    "publish:strategies": "npm publish --workspace=@indigoprotocol/indigo-strategies --access=public",
     "publish:openclaw": "npm publish --workspace=@indigoprotocol/openclaw-indigo --access=public",
     "publish:skills": "npm publish --workspace=@indigoprotocol/indigo-skills --access=public",
-    "publish:all": "npm run publish:shared && npm run publish:defi && npm run publish:data && npm run publish:openclaw && npm run publish:skills"
+    "publish:all": "npm run publish:shared && npm run publish:defi && npm run publish:data && npm run publish:strategies && npm run publish:openclaw && npm run publish:skills"
   },
   "license": "MIT"
 }

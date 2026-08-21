@@ -10,7 +10,7 @@ All tools require the `@indigoprotocol/indigo-mcp` server. Start it with:
 npx @indigoprotocol/indigo-mcp
 ```
 
-## Available Tools (37)
+## Available Tools (41)
 
 ### CDP Management (15 tools)
 
@@ -58,6 +58,15 @@ npx @indigoprotocol/indigo-mcp
 | `close_staking_position` | Close an existing staking position |
 | `distribute_staking_rewards` | Distribute pending staking rewards |
 
+### Interest (4 tools)
+
+| Tool | Description |
+|------|-------------|
+| `get_interest_oracle` | Current interest rate and accrual state for an iAsset |
+| `collect_interest` | Settle accrued interest on one or more CDPs |
+| `distribute_interest` | Distribute collected interest to stakers and treasury |
+| `feed_interest_oracle` | Set a new interest rate (admin) |
+
 ### Redemption & ROB (8 tools)
 
 | Tool | Description |
@@ -77,6 +86,7 @@ npx @indigoprotocol/indigo-mcp
 - `skills/indigo-stability/SKILL.md` — Stability pool operations
 - `skills/indigo-staking/SKILL.md` — INDY staking positions
 - `skills/indigo-redemption/SKILL.md` — Redemption & ROB management
+- `skills/indigo-interest/SKILL.md` — Interest accrual and settlement
 
 ## Important Notes
 
@@ -84,3 +94,6 @@ npx @indigoprotocol/indigo-mcp
 - CDPs require a minimum collateral ratio; use `analyze_cdp_health` before withdrawing or minting.
 - Stability pool requests have a processing delay; use `process_sp_request` after the epoch boundary.
 - Staking positions earn INDY governance rewards and grant voting power.
+- CDP debt accrues interest continuously; `analyze_cdp_health` already accounts for it.
+- Every mainnet iAsset is Pyth-priced, so price-dependent writes expire 280 seconds
+  after the price they embed. See the `indigo-strategies` plugin for the execution rules.

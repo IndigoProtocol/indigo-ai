@@ -4,31 +4,45 @@
     {
       "name": "indigo-defi",
       "package": "@indigoprotocol/indigo-defi",
-      "description": "DeFi skills for Indigo Protocol — CDPs, stability pools, staking, and redemptions",
+      "description": "DeFi skills for Indigo Protocol \u2014 CDPs, stability pools, staking, and redemptions",
       "skills": [
         "packages/plugins/indigo-defi/skills/indigo-cdp/SKILL.md",
         "packages/plugins/indigo-defi/skills/indigo-stability/SKILL.md",
         "packages/plugins/indigo-defi/skills/indigo-staking/SKILL.md",
-        "packages/plugins/indigo-defi/skills/indigo-redemption/SKILL.md"
+        "packages/plugins/indigo-defi/skills/indigo-redemption/SKILL.md",
+        "packages/plugins/indigo-defi/skills/indigo-interest/SKILL.md"
       ]
     },
     {
       "name": "indigo-data",
       "package": "@indigoprotocol/indigo-data",
-      "description": "Data and analytics skills for Indigo Protocol — prices, TVL, governance, DEX, oracle, and IPFS",
+      "description": "Data and analytics skills for Indigo Protocol \u2014 prices, TVL, governance, DEX, oracle, and IPFS",
       "skills": [
         "packages/plugins/indigo-data/skills/indigo-assets/SKILL.md",
         "packages/plugins/indigo-data/skills/indigo-analytics/SKILL.md",
         "packages/plugins/indigo-data/skills/indigo-governance/SKILL.md",
         "packages/plugins/indigo-data/skills/indigo-dex/SKILL.md",
         "packages/plugins/indigo-data/skills/indigo-oracle/SKILL.md",
-        "packages/plugins/indigo-data/skills/indigo-ipfs/SKILL.md"
+        "packages/plugins/indigo-data/skills/indigo-ipfs/SKILL.md",
+        "packages/plugins/indigo-data/skills/indigo-stableswap/SKILL.md"
       ]
     },
     {
       "name": "openclaw-indigo",
       "package": "@indigoprotocol/openclaw-indigo",
-      "description": "Indigo Protocol integration for OpenClaw — CDP management, price alerts, and portfolio tracking"
+      "description": "Indigo Protocol integration for OpenClaw \u2014 CDP management, price alerts, and portfolio tracking"
+    },
+    {
+      "name": "indigo-strategies",
+      "package": "@indigoprotocol/indigo-strategies",
+      "description": "Strategy skills for Indigo Protocol \u2014 liquidation protection, yield routing, liquidation hunting, peg arbitrage, and transaction execution",
+      "skills": [
+        "packages/plugins/indigo-strategies/skills/indigo-tx-execution/SKILL.md",
+        "packages/plugins/indigo-strategies/skills/indigo-liquidation-guard/SKILL.md",
+        "packages/plugins/indigo-strategies/skills/indigo-yield-router/SKILL.md",
+        "packages/plugins/indigo-strategies/skills/indigo-liquidation-hunter/SKILL.md",
+        "packages/plugins/indigo-strategies/skills/indigo-peg-arb/SKILL.md"
+      ]
     }
   ]
 }

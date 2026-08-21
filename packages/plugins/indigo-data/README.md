@@ -11,6 +11,8 @@ Data and analytics skills for the [Indigo Protocol](https://indigoprotocol.io) o
 | indigo-governance | Protocol parameters, polls, and sync status |
 | indigo-dex | SteelSwap tokens/estimates, Iris pools, wallet balances |
 | indigo-ipfs | IPFS storage and collector UTXOs |
+| indigo-oracle | iAsset oracle prices, including Pyth-priced assets |
+| indigo-stableswap | Mint and redeem iAssets at par through stableswap pools |
 
 ## Install
 

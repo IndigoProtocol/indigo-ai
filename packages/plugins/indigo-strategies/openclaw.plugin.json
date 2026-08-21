@@ -1,0 +1,19 @@
+{
+  "name": "indigo-strategies",
+  "displayName": "Indigo Strategies",
+  "description": "Strategy skills for the Indigo Protocol — liquidation protection, yield routing, liquidation hunting, and peg arbitrage",
+  "version": "0.1.0",
+  "config": {
+    "walletAddress": {
+      "type": "string",
+      "description": "Cardano wallet address (bech32)",
+      "required": false
+    }
+  },
+  "mcpServers": {
+    "indigo": {
+      "command": "npx",
+      "args": ["@indigoprotocol/indigo-mcp"]
+    }
+  }
+}

@@ -1,6 +1,8 @@
 # Indigo Data Skills
 
-Agent instructions for querying Indigo Protocol data on Cardano. All tools are read-only.
+Agent instructions for querying Indigo Protocol data on Cardano. Most tools are
+read-only; the stableswap order tools and `feed_price_oracle` build transactions and
+need `BLOCKFROST_API_KEY`.
 
 ## MCP Server
 
@@ -10,7 +12,7 @@ All tools require the `@indigoprotocol/indigo-mcp` server. Start it with:
 npx @indigoprotocol/indigo-mcp
 ```
 
-## Available Tools (23)
+## Available Tools (29)
 
 ### Asset Prices (5 tools)
 
@@ -31,6 +33,22 @@ npx @indigoprotocol/indigo-mcp
 | `get_apr_rewards` | Get APR reward rates across Indigo pools |
 | `get_apr_by_key` | Get APR reward rate for a specific pool key |
 | `get_dex_yields` | Get current DEX yield data for Indigo iAsset pairs |
+
+### Oracles & Pricing (3 tools)
+
+| Tool | Description |
+|------|-------------|
+| `get_oracle_price` | On-chain price for an iAsset, whichever oracle it uses |
+| `get_pyth_price` | Current Pyth price plus the asset's on-chain feed configuration |
+| `feed_price_oracle` | Push a new price to an OracleNft-backed oracle (admin) |
+
+### Stableswap (3 tools)
+
+| Tool | Description |
+|------|-------------|
+| `get_stableswap_pool` | Pool state for an iAsset |
+| `create_stableswap_order` | Queue a mint or redeem order |
+| `cancel_stableswap_order` | Cancel an order that has not been processed |
 
 ### Governance (4 tools)
 

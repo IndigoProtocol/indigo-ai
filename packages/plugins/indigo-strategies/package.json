@@ -1,0 +1,14 @@
+{
+  "name": "@indigoprotocol/indigo-strategies",
+  "version": "0.1.0",
+  "description": "Strategy skills for Indigo Protocol — liquidation protection, yield routing, liquidation hunting, peg arbitrage, and transaction execution",
+  "keywords": ["indigo", "defi", "strategy", "liquidation", "yield", "arbitrage", "cardano", "skills"],
+  "type": "module",
+  "files": ["skills", "openclaw.plugin.json", "CLAUDE.md", "README.md"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/IndigoProtocol/indigo-ai.git",
+    "directory": "packages/plugins/indigo-strategies"
+  }
+}

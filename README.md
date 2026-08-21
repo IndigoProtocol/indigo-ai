@@ -35,8 +35,8 @@ npx skills add IndigoProtocol/indigo-ai
 
 | Package | Description | Skills | Downloads |
 |---------|-------------|--------|-----------|
-| [`@indigoprotocol/indigo-defi`](packages/plugins/indigo-defi) | DeFi operations — CDPs, stability pools, staking, redemptions | 4 skills, 37 MCP tools | [![npm](https://img.shields.io/npm/dm/@indigoprotocol/indigo-defi?label=npm)](https://www.npmjs.com/package/@indigoprotocol/indigo-defi) |
-| [`@indigoprotocol/indigo-data`](packages/plugins/indigo-data) | Data & analytics — prices, TVL, governance, DEX, oracle, IPFS | 6 skills, 23 MCP tools | [![npm](https://img.shields.io/npm/dm/@indigoprotocol/indigo-data?label=npm)](https://www.npmjs.com/package/@indigoprotocol/indigo-data) |
+| [`@indigoprotocol/indigo-defi`](packages/plugins/indigo-defi) | DeFi operations — CDPs, stability pools, staking, redemptions, interest | 5 skills, 41 MCP tools | [![npm](https://img.shields.io/npm/dm/@indigoprotocol/indigo-defi?label=npm)](https://www.npmjs.com/package/@indigoprotocol/indigo-defi) |
+| [`@indigoprotocol/indigo-data`](packages/plugins/indigo-data) | Data & analytics — prices, TVL, governance, DEX, oracles, stableswap, IPFS | 7 skills, 29 MCP tools | [![npm](https://img.shields.io/npm/dm/@indigoprotocol/indigo-data?label=npm)](https://www.npmjs.com/package/@indigoprotocol/indigo-data) |
 | [`@indigoprotocol/openclaw-indigo`](packages/plugins/openclaw-indigo) | OpenClaw plugin — Telegram, Discord, Slack integration | commands, alerts, formatters | [![npm](https://img.shields.io/npm/dm/@indigoprotocol/openclaw-indigo?label=npm)](https://www.npmjs.com/package/@indigoprotocol/openclaw-indigo) |
 | [`@indigoprotocol/indigo-skills`](packages/indigo-skills) | CLI installer — delegates to `npx skills add` | — | [![npm](https://img.shields.io/npm/dm/@indigoprotocol/indigo-skills?label=npm)](https://www.npmjs.com/package/@indigoprotocol/indigo-skills) |
 
@@ -87,6 +87,7 @@ This works with Claude Code (`.claude/config.json`), Cursor (`.cursor/mcp.json`)
 | [indigo-stability](packages/plugins/indigo-defi/skills/indigo-stability/SKILL.md) | Stability pool accounts | `create_sp_account`, `adjust_sp_account`, `close_sp_account` |
 | [indigo-staking](packages/plugins/indigo-defi/skills/indigo-staking/SKILL.md) | INDY staking positions | `open_staking_position`, `adjust_staking_position`, `distribute_staking_rewards` |
 | [indigo-redemption](packages/plugins/indigo-defi/skills/indigo-redemption/SKILL.md) | Redemption & ROB positions | `open_rob`, `adjust_rob`, `redeem_rob`, `get_order_book` |
+| [indigo-interest](packages/plugins/indigo-defi/skills/indigo-interest/SKILL.md) | Interest accrual and settlement on CDP debt | `get_interest_oracle`, `collect_interest`, `distribute_interest` |
 
 ### indigo-data
 
@@ -97,6 +98,20 @@ This works with Claude Code (`.claude/config.json`), Cursor (`.cursor/mcp.json`)
 | [indigo-governance](packages/plugins/indigo-data/skills/indigo-governance/SKILL.md) | Protocol params, polls, sync status | `get_protocol_params`, `get_polls`, `get_temperature_checks` |
 | [indigo-dex](packages/plugins/indigo-data/skills/indigo-dex/SKILL.md) | SteelSwap, Iris pools, balances | `get_steelswap_estimate`, `get_iris_liquidity_pools` |
 | [indigo-ipfs](packages/plugins/indigo-data/skills/indigo-ipfs/SKILL.md) | IPFS storage and collector UTXOs | `store_on_ipfs`, `retrieve_from_ipfs`, `get_collector_utxos` |
+| [indigo-oracle](packages/plugins/indigo-data/skills/indigo-oracle/SKILL.md) | Oracle prices, Pyth feeds, the 280s deadline | `get_oracle_price`, `get_pyth_price`, `feed_price_oracle` |
+| [indigo-stableswap](packages/plugins/indigo-data/skills/indigo-stableswap/SKILL.md) | Mint and redeem iAssets at par | `get_stableswap_pool`, `create_stableswap_order`, `cancel_stableswap_order` |
+
+### indigo-strategies
+
+Workflows rather than tool documentation — what to do with the tools, and when not to.
+
+| Skill | Description | Key Tools |
+|-------|-------------|-----------|
+| [indigo-tx-execution](packages/plugins/indigo-strategies/skills/indigo-tx-execution/SKILL.md) | Build → sign → submit before the transaction expires | every write tool |
+| [indigo-liquidation-guard](packages/plugins/indigo-strategies/skills/indigo-liquidation-guard/SKILL.md) | Watch your own CDPs and repair the ones drifting | `analyze_cdp_health`, `deposit_cdp`, `burn_cdp` |
+| [indigo-yield-router](packages/plugins/indigo-strategies/skills/indigo-yield-router/SKILL.md) | Compare stability pool, staking and DEX yields | `get_apr_rewards`, `create_sp_account`, `adjust_sp_account` |
+| [indigo-liquidation-hunter](packages/plugins/indigo-strategies/skills/indigo-liquidation-hunter/SKILL.md) | Find undercollateralised CDPs and liquidate them | `get_all_cdps`, `analyze_cdp_health`, `liquidate_cdp` |
+| [indigo-peg-arb](packages/plugins/indigo-strategies/skills/indigo-peg-arb/SKILL.md) | Oracle vs DEX price gaps, and the route that closes them | `get_oracle_price`, `get_steelswap_estimate`, `open_rob` |
 
 ## Workspace Structure
 

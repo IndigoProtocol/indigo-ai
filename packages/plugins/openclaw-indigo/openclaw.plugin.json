@@ -14,7 +14,7 @@
     }
   },
   "uiHints": {
-    "indexerUrl": { "label": "Indexer URL", "placeholder": "https://analytics.indigoprotocol.io/api/v1" },
+    "indexerUrl": { "label": "Indexer URL", "placeholder": "https://analytics.indigoprotocol.io/api" },
     "walletAddress": { "label": "Wallet Address", "placeholder": "addr1..." }
   }
 }

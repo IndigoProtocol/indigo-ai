@@ -17,7 +17,7 @@ Formatting uses `@indigoprotocol/shared` adapters and formatters with the `markd
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `indexerUrl` | string | `https://analytics.indigoprotocol.io/api/v1` | Indigo indexer REST API base URL |
+| `indexerUrl` | string | `https://analytics.indigoprotocol.io/api` | Indigo indexer REST API base URL (a trailing `/v1` from older configs is ignored) |
 | `walletAddress` | string | — | Default Cardano wallet address for `/balance` and `/cdps` |
 
 ## Agent Tools

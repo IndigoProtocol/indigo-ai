@@ -4,24 +4,20 @@ import {
   markdownAdapter,
   formatPrice,
   formatPriceList,
-  formatCDPList,
-  formatCDPHealth,
-  formatStabilityList,
-  formatStakingList,
-  formatAPRList,
   formatTVL,
   formatError,
   type PriceData,
-  type CDPData,
-  type CDPHealthData,
-  type StabilityAccountData,
-  type StakingPositionData,
-  type APRData,
   type TVLData,
   type FormatAdapter,
 } from "@indigoprotocol/shared";
 
-const DEFAULT_BASE_URL = "https://analytics.indigoprotocol.io/api/v1";
+// The v3 indexer serves from /api. Paths carry their own version where the
+// route needs one (`/v3/analytics/tvl`) and are unversioned otherwise
+// (`/assets`), so the base URL must stop at `/api`.
+const DEFAULT_BASE_URL = "https://analytics.indigoprotocol.io/api";
+
+// iAssets, ADA and INDY all use 6 decimals on-chain.
+const DECIMALS = 1e6;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -35,80 +31,348 @@ function errText(adapter: FormatAdapter, message: string, code?: string) {
   return text(formatError(adapter, { message, code }));
 }
 
+/**
+ * Drop a trailing API version from a configured indexer URL. `/api/v1` was
+ * this plugin's default and config placeholder until the v3 launch retired
+ * it, so existing configs still carry it; with it every route 404s.
+ */
+function normalizeIndexerUrl(url: string): string {
+  const trimmed = url.replace(/\/+$/, "");
+  const withoutVersion = trimmed.replace(/\/v\d+$/, "");
+  if (withoutVersion !== trimmed) {
+    console.warn(
+      `[openclaw-indigo] indexerUrl "${url}" ends in an API version; using "${withoutVersion}".`
+    );
+  }
+  return withoutVersion;
+}
+
 // ---------------------------------------------------------------------------
-// Data mapping helpers — map indexer responses to shared types
+// Addresses — the v3 indexer keys owners by payment key hash
 // ---------------------------------------------------------------------------
 
-function mapAssetToPrice(asset: Record<string, unknown>): PriceData {
+const BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const BECH32_GENERATOR = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+
+function bech32Polymod(values: number[]): number {
+  let chk = 1;
+  for (const v of values) {
+    const top = chk >>> 25;
+    chk = ((chk & 0x1ffffff) << 5) ^ v;
+    for (let i = 0; i < 5; i++) {
+      if ((top >>> i) & 1) chk ^= BECH32_GENERATOR[i];
+    }
+  }
+  return chk;
+}
+
+/** Decode a bech32 string to bytes, or null if it is malformed. */
+function bech32Bytes(input: string): Uint8Array | null {
+  const str = input.toLowerCase();
+  const sep = str.lastIndexOf("1");
+  if (sep < 1 || sep + 7 > str.length) return null;
+  const hrp = str.slice(0, sep);
+  const data: number[] = [];
+  for (const c of str.slice(sep + 1)) {
+    const v = BECH32_CHARSET.indexOf(c);
+    if (v === -1) return null;
+    data.push(v);
+  }
+  const expanded = [
+    ...[...hrp].map((c) => c.charCodeAt(0) >> 5),
+    0,
+    ...[...hrp].map((c) => c.charCodeAt(0) & 31),
+  ];
+  if (bech32Polymod([...expanded, ...data]) !== 1) return null;
+
+  // 5-bit groups -> bytes
+  const bytes: number[] = [];
+  let acc = 0;
+  let bits = 0;
+  for (const v of data.slice(0, -6)) {
+    acc = (acc << 5) | v;
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((acc >> bits) & 0xff);
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+/**
+ * Payment key hash for a bech32 Shelley address (`addr1…` / `addr_test1…`) or
+ * a 56-char hex hash passed as-is; null when the input is neither.
+ */
+function paymentCredential(input: string): string | null {
+  const value = input.trim();
+  if (/^[0-9a-fA-F]{56}$/.test(value)) return value.toLowerCase();
+  if (!/^addr(_test)?1/i.test(value)) return null;
+  const bytes = bech32Bytes(value);
+  // Header byte, then the 28-byte payment credential.
+  if (!bytes || bytes.length < 29) return null;
+  return Buffer.from(bytes.subarray(1, 29)).toString("hex");
+}
+
+// ---------------------------------------------------------------------------
+// Prices — v3 publishes each iAsset's price per collateral asset
+// ---------------------------------------------------------------------------
+
+// Entry from GET /asset-prices: the iAsset price denominated in
+// `collateral_asset` ("" = ADA, otherwise hex `policy.tokenName`).
+interface RawAssetPrice {
+  asset: string;
+  collateral_asset: string;
+  price: string;
+}
+
+interface PriceBook {
+  /** Price of one unit of `asset` in ADA. */
+  inAda(asset: string): number | undefined;
+  /** Price of one unit of `asset` in units of `collateral`. */
+  inCollateral(asset: string, collateral: string): number | undefined;
+}
+
+/**
+ * Not every iAsset has an ADA-denominated entry, and which pairs the oracle
+ * publishes changes over time. Any asset priced both in ADA and in another
+ * collateral gives that collateral's ADA rate (iADA, pegged to ADA, is the
+ * preferred bridge), which lets every entry be expressed in ADA — and from
+ * there in any other collateral.
+ */
+function buildPriceBook(entries: RawAssetPrice[]): PriceBook {
+  const direct = new Map<string, number>();
+  for (const e of entries) {
+    const price = Number(e.price);
+    if (price > 0) direct.set(`${e.asset}|${e.collateral_asset}`, price);
+  }
+
+  const adaPerCollateral = new Map<string, number>([["", 1]]);
+  const bridges = [...entries].sort((a, b) => Number(b.asset === "iADA") - Number(a.asset === "iADA"));
+  for (const e of bridges) {
+    const ada = direct.get(`${e.asset}|`);
+    const price = direct.get(`${e.asset}|${e.collateral_asset}`);
+    if (ada !== undefined && price !== undefined && !adaPerCollateral.has(e.collateral_asset)) {
+      adaPerCollateral.set(e.collateral_asset, ada / price);
+    }
+  }
+
+  const inAda = (asset: string): number | undefined => {
+    const ada = direct.get(`${asset}|`);
+    if (ada !== undefined) return ada;
+    for (const e of entries) {
+      if (e.asset !== asset) continue;
+      const rate = adaPerCollateral.get(e.collateral_asset);
+      const price = Number(e.price);
+      if (rate !== undefined && price > 0) return price * rate;
+    }
+    return undefined;
+  };
+
+  const inCollateral = (asset: string, collateral: string): number | undefined => {
+    const exact = direct.get(`${asset}|${collateral}`);
+    if (exact !== undefined) return exact;
+    const ada = inAda(asset);
+    const rate = adaPerCollateral.get(collateral);
+    return ada !== undefined && rate !== undefined ? ada / rate : undefined;
+  };
+
+  return { inAda, inCollateral };
+}
+
+/** Token amount at on-chain precision, without trailing zeros. */
+function amount(value: number): string {
+  return value.toLocaleString(undefined, { maximumFractionDigits: 6 });
+}
+
+/** Human-readable collateral name: "" is ADA, otherwise the decoded token name. */
+function collateralLabel(collateral: string): string {
+  if (collateral === "") return "ADA";
+  const tokenName = Buffer.from(collateral.split(".")[1] ?? "", "hex").toString("utf8");
+  return /^[\x20-\x7e]+$/.test(tokenName) ? tokenName : collateral;
+}
+
+// ---------------------------------------------------------------------------
+// CDPs
+// ---------------------------------------------------------------------------
+
+// CDP record from GET /cdps. Amounts are in smallest units.
+interface RawCdp {
+  output_hash: string;
+  output_index: number;
+  owner: string;
+  asset: string;
+  collateral_asset: string | null;
+  collateralAmount: number;
+  mintedAmount: number;
+  // Accrued interest, already in iAsset smallest units.
+  interest_iasset_amount: number | null;
+}
+
+// Asset state from GET /assets. Ratios are percentages and may be null while
+// the indexer has not published them.
+interface RawAsset {
+  asset: string;
+  maintenance_ratio_percentage: number | null;
+  liquidation_ratio_percentage: number | null;
+}
+
+interface Cdp {
+  id: string;
+  owner: string;
+  asset: string;
+  collateralAsset: string;
+  collateral: number;
+  minted: number;
+  /** Collateral ratio (%) against minted debt plus accrued interest. */
+  ratio: number | null;
+  maintenanceRatio: number | null;
+  liquidationRatio: number | null;
+  /** iAsset price in USD. */
+  currentPrice: number | null;
+}
+
+function mapCdp(
+  raw: RawCdp,
+  book: PriceBook,
+  assets: Map<string, RawAsset>,
+  adaUsd: number
+): Cdp {
+  const collateralAsset = raw.collateral_asset ?? "";
+  const collateral = Number(raw.collateralAmount ?? 0) / DECIMALS;
+  const minted = Number(raw.mintedAmount ?? 0) / DECIMALS;
+  const debt = minted + Number(raw.interest_iasset_amount ?? 0) / DECIMALS;
+  const price = book.inCollateral(raw.asset, collateralAsset);
+  const priceAda = book.inAda(raw.asset);
+  const info = assets.get(raw.asset);
+
   return {
-    asset: String(asset.name ?? asset.asset ?? ""),
-    price: Number(asset.price ?? 0),
-    change24h: asset.change24h != null ? Number(asset.change24h) : undefined,
+    id: `${raw.output_hash}#${raw.output_index}`,
+    owner: raw.owner,
+    asset: raw.asset,
+    collateralAsset,
+    collateral,
+    minted,
+    ratio: price !== undefined && debt > 0 ? (collateral / (debt * price)) * 100 : null,
+    maintenanceRatio: info?.maintenance_ratio_percentage ?? null,
+    liquidationRatio: info?.liquidation_ratio_percentage ?? null,
+    currentPrice: priceAda !== undefined ? priceAda * adaUsd : null,
   };
 }
 
-function mapLoanToCDP(loan: Record<string, unknown>): CDPData {
-  return {
-    id: String(loan.id ?? loan.nftId ?? ""),
-    owner: String(loan.owner ?? ""),
-    asset: String(loan.asset ?? loan.iasset ?? ""),
-    collateral: Number(loan.collateral ?? loan.adaAmount ?? 0),
-    minted: Number(loan.minted ?? loan.mintedAmount ?? 0),
-    ratio: Number(loan.ratio ?? loan.collateralRatio ?? 0),
-    minRatio: Number(loan.minRatio ?? loan.minimumRatio ?? 0),
-  };
+function formatCdpList(adapter: FormatAdapter, cdps: Cdp[]): string {
+  if (cdps.length === 0) return "No CDPs found.";
+
+  const header = adapter.header(`CDPs (${cdps.length})`);
+  const items = cdps.map(
+    (cdp) =>
+      `CDP #${cdp.id}: ${amount(cdp.collateral)} ${collateralLabel(cdp.collateralAsset)} → ${amount(cdp.minted)} ${cdp.asset} (${cdp.ratio !== null ? `${cdp.ratio.toFixed(1)}%` : "ratio n/a"})`
+  );
+  return `${header}\n${adapter.list(items)}`;
 }
 
-function mapLoanToCDPHealth(
-  loan: Record<string, unknown>,
-  currentPrice: number
-): CDPHealthData {
-  const cdp = mapLoanToCDP(loan);
-  const ratio = cdp.ratio;
-  const healthStatus =
-    ratio > cdp.minRatio * 1.5
-      ? "healthy"
-      : ratio > cdp.minRatio
-        ? "warning"
-        : "danger";
+function formatCdpHealth(adapter: FormatAdapter, cdp: Cdp): string {
+  const pct = (v: number | null) => (v !== null ? `${v.toFixed(1)}%` : "n/a");
+  const usd = (v: number | null) => (v !== null ? `$${v.toFixed(4)}` : "n/a");
 
+  // Liquidation sits at the liquidation ratio when the indexer publishes one,
+  // otherwise at the maintenance ratio.
+  const threshold = cdp.liquidationRatio ?? cdp.maintenanceRatio;
+  let status: [string, "success" | "warning" | "error" | "info"] = ["Unknown", "info"];
+  if (cdp.ratio !== null && cdp.maintenanceRatio !== null && threshold !== null) {
+    status =
+      cdp.ratio >= cdp.maintenanceRatio
+        ? ["Healthy", "success"]
+        : cdp.ratio >= threshold
+          ? ["Warning", "warning"]
+          : ["Danger", "error"];
+  }
+
+  // The ratio scales inversely with the iAsset price, so the price at which
+  // it reaches the threshold is current price × ratio / threshold.
   const liquidationPrice =
-    cdp.minted > 0 ? (cdp.collateral * currentPrice) / (cdp.minted * (cdp.minRatio / 100)) : 0;
+    cdp.currentPrice !== null && cdp.ratio !== null && threshold
+      ? (cdp.currentPrice * cdp.ratio) / threshold
+      : null;
 
-  return { ...cdp, healthStatus, liquidationPrice, currentPrice };
+  const lines = [
+    adapter.header(`CDP #${cdp.id} Health`),
+    adapter.keyValue("Status", `${adapter.statusIcon(status[1])} ${status[0]}`),
+    adapter.keyValue("Collateral", `${amount(cdp.collateral)} ${collateralLabel(cdp.collateralAsset)}`),
+    adapter.keyValue("Minted", `${amount(cdp.minted)} ${cdp.asset}`),
+    adapter.keyValue("Collateral Ratio", pct(cdp.ratio)),
+    adapter.keyValue("Min Ratio", pct(cdp.maintenanceRatio)),
+    adapter.keyValue("Liquidation Price", usd(liquidationPrice)),
+    adapter.keyValue("Current Price", usd(cdp.currentPrice)),
+  ];
+  if (cdp.maintenanceRatio === null) {
+    lines.push(adapter.italic(`The indexer does not publish ${cdp.asset} collateral ratios yet.`));
+  }
+  return lines.join("\n");
 }
 
-function mapStabilityAccount(
-  account: Record<string, unknown>
-): StabilityAccountData {
-  return {
-    id: String(account.id ?? ""),
-    owner: String(account.owner ?? ""),
-    deposited: Number(account.deposited ?? account.amount ?? 0),
-    asset: String(account.asset ?? ""),
-    rewards: Number(account.rewards ?? 0),
-  };
+// ---------------------------------------------------------------------------
+// Staking
+// ---------------------------------------------------------------------------
+
+// Position from GET /staking-positions. `staked_indy` is in smallest units.
+interface RawStakingPosition {
+  output_hash: string;
+  output_index: number;
+  owner: string;
+  staked_indy: number;
 }
 
-function mapStakingPosition(
-  pos: Record<string, unknown>
-): StakingPositionData {
-  return {
-    id: String(pos.id ?? ""),
-    owner: String(pos.owner ?? ""),
-    stakedAmount: Number(pos.stakedAmount ?? pos.amount ?? 0),
-    rewardsEarned: Number(pos.rewardsEarned ?? pos.rewards ?? 0),
-    asset: String(pos.asset ?? "INDY"),
-    startDate: String(pos.startDate ?? pos.createdAt ?? ""),
-  };
+function formatStakingPositions(adapter: FormatAdapter, positions: RawStakingPosition[]): string {
+  if (positions.length === 0) return "No staking positions found.";
+
+  const staked = (p: RawStakingPosition) => Number(p.staked_indy ?? 0) / DECIMALS;
+  const total = positions.reduce((sum, p) => sum + staked(p), 0);
+  const header = adapter.header(`Staking Positions (${positions.length})`);
+  const items = positions.map(
+    (p) => `#${p.output_hash}#${p.output_index}: ${amount(staked(p))} INDY`
+  );
+  const summary = [
+    adapter.divider(),
+    adapter.keyValue("Total Staked", `${amount(total)} INDY`),
+  ].join("\n");
+  return `${header}\n${adapter.list(items)}\n${summary}`;
 }
 
-function mapAPR(apr: Record<string, unknown>): APRData {
+// ---------------------------------------------------------------------------
+// TVL
+// ---------------------------------------------------------------------------
+
+interface TvlPoint {
+  timestamp: number;
+  value: number;
+}
+
+/**
+ * GET /v3/analytics/tvl returns the USD history (daily points plus a live
+ * one). The 24h change compares the latest point with the one closest to a
+ * day earlier, when there is one within half a day of that mark.
+ */
+function toTVL(data: { usd?: TvlPoint[] }): TVLData {
+  const series = data.usd ?? [];
+  const latest = series[series.length - 1];
+  if (!latest) return { protocol: "Indigo Protocol", tvl: 0 };
+
+  const target = latest.timestamp - 86_400;
+  let previous: TvlPoint | undefined;
+  for (const point of series) {
+    if (point.timestamp >= latest.timestamp) continue;
+    if (!previous || Math.abs(point.timestamp - target) < Math.abs(previous.timestamp - target)) {
+      previous = point;
+    }
+  }
+  const comparable =
+    previous && previous.value > 0 && Math.abs(previous.timestamp - target) <= 43_200;
+
   return {
-    pool: String(apr.pool ?? apr.name ?? ""),
-    apr: Number(apr.apr ?? 0),
-    tvl: Number(apr.tvl ?? 0),
-    asset: String(apr.asset ?? ""),
+    protocol: "Indigo Protocol",
+    tvl: Number(latest.value),
+    change24h: comparable ? ((latest.value - previous!.value) / previous!.value) * 100 : undefined,
   };
 }
 
@@ -118,11 +382,71 @@ function mapAPR(apr: Record<string, unknown>): APRData {
 
 export default function register(api: any) {
   const config = api.pluginConfig ?? {};
-  const baseURL = (config.indexerUrl as string) || DEFAULT_BASE_URL;
+  const baseURL = normalizeIndexerUrl((config.indexerUrl as string) || DEFAULT_BASE_URL);
   const defaultWallet = (config.walletAddress as string) || "";
 
   const http: AxiosInstance = axios.create({ baseURL, timeout: 15_000 });
   const adapter = markdownAdapter;
+
+  // -------------------------------------------------------------------------
+  // Indexer reads shared by tools and commands
+  // -------------------------------------------------------------------------
+
+  async function fetchAdaUsd(): Promise<number> {
+    const { data } = await http.get("/v3/analytics/ada");
+    return Number((data as { price?: number }).price ?? 0);
+  }
+
+  async function fetchIndyUsd(): Promise<number> {
+    const { data } = await http.get("/indy-price");
+    return Number((data as { usd_price?: string }).usd_price ?? 0);
+  }
+
+  /** USD price of every iAsset that has a price on the indexer. */
+  async function fetchAssetPrices(): Promise<PriceData[]> {
+    const [assetsRes, pricesRes, adaUsd] = await Promise.all([
+      http.get("/assets"),
+      http.get("/asset-prices"),
+      fetchAdaUsd(),
+    ]);
+    const book = buildPriceBook(pricesRes.data as RawAssetPrice[]);
+    const prices: PriceData[] = [];
+    for (const a of assetsRes.data as RawAsset[]) {
+      const ada = book.inAda(a.asset);
+      if (ada !== undefined) prices.push({ asset: a.asset, price: ada * adaUsd });
+    }
+    return prices;
+  }
+
+  async function fetchTVL(): Promise<TVLData> {
+    const { data } = await http.get("/v3/analytics/tvl");
+    return toTVL(data as { usd?: TvlPoint[] });
+  }
+
+  /** CDPs, filtered by owner payment key hash and/or iAsset name. */
+  async function fetchCdps(filter: { owner?: string; asset?: string }): Promise<Cdp[]> {
+    const [cdpsRes, assetsRes, pricesRes, adaUsd] = await Promise.all([
+      http.get("/cdps"),
+      http.get("/assets"),
+      http.get("/asset-prices"),
+      fetchAdaUsd(),
+    ]);
+    const book = buildPriceBook(pricesRes.data as RawAssetPrice[]);
+    const assets = new Map((assetsRes.data as RawAsset[]).map((a) => [a.asset, a]));
+    const asset = filter.asset?.toLowerCase();
+    return (cdpsRes.data as RawCdp[])
+      .filter((c) => !filter.owner || c.owner === filter.owner)
+      .filter((c) => !asset || c.asset.toLowerCase() === asset)
+      .map((c) => mapCdp(c, book, assets, adaUsd));
+  }
+
+  async function fetchStakingPositions(owner?: string): Promise<RawStakingPosition[]> {
+    const { data } = await http.get("/staking-positions");
+    return (data as RawStakingPosition[]).filter((p) => !owner || p.owner === owner);
+  }
+
+  const badAddress = (value: string) =>
+    `"${value}" is not a Cardano address (addr1…) or payment key hash`;
 
   // =========================================================================
   // Agent Tools (16 read-only)
@@ -134,9 +458,7 @@ export default function register(api: any) {
     description: "List all Indigo iAssets with current prices",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/assets/");
-      const prices: PriceData[] = (data as Record<string, unknown>[]).map(mapAssetToPrice);
-      return text(formatPriceList(adapter, prices));
+      return text(formatPriceList(adapter, await fetchAssetPrices()));
     },
   });
 
@@ -148,15 +470,11 @@ export default function register(api: any) {
       asset: Type.String({ description: "iAsset name (e.g. iUSD, iBTC, iETH)" }),
     }),
     execute: async (params: { asset: string }) => {
-      const { data } = await http.get("/assets/");
-      const assets = data as Record<string, unknown>[];
-      const match = assets.find(
-        (a) =>
-          String(a.name ?? a.asset ?? "").toLowerCase() ===
-          params.asset.toLowerCase()
+      const match = (await fetchAssetPrices()).find(
+        (p) => p.asset.toLowerCase() === params.asset.toLowerCase()
       );
       if (!match) return errText(adapter, `Asset "${params.asset}" not found`);
-      return text(formatPrice(adapter, mapAssetToPrice(match)));
+      return text(formatPrice(adapter, match));
     },
   });
 
@@ -166,13 +484,7 @@ export default function register(api: any) {
     description: "Get the current ADA price",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.post("/ada-price/");
-      return text(
-        formatPrice(adapter, {
-          asset: "ADA",
-          price: Number((data as Record<string, unknown>).price ?? 0),
-        })
-      );
+      return text(formatPrice(adapter, { asset: "ADA", price: await fetchAdaUsd() }));
     },
   });
 
@@ -182,13 +494,7 @@ export default function register(api: any) {
     description: "Get the current INDY token price",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.post("/indy-price/");
-      return text(
-        formatPrice(adapter, {
-          asset: "INDY",
-          price: Number((data as Record<string, unknown>).price ?? 0),
-        })
-      );
+      return text(formatPrice(adapter, { asset: "INDY", price: await fetchIndyUsd() }));
     },
   });
 
@@ -198,19 +504,7 @@ export default function register(api: any) {
     description: "Get the total value locked in Indigo Protocol",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/analytics/tvl");
-      const tvl: TVLData = {
-        protocol: "Indigo Protocol",
-        tvl: Number((data as Record<string, unknown>).tvl ?? 0),
-        change24h:
-          (data as Record<string, unknown>).change24h != null
-            ? Number((data as Record<string, unknown>).change24h)
-            : undefined,
-        breakdown: (data as Record<string, unknown>).breakdown as
-          | Record<string, number>
-          | undefined,
-      };
-      return text(formatTVL(adapter, tvl));
+      return text(formatTVL(adapter, await fetchTVL()));
     },
   });
 
@@ -220,19 +514,18 @@ export default function register(api: any) {
     description: "Get Indigo Protocol statistics (TVL, assets, CDPs)",
     parameters: Type.Object({}),
     execute: async () => {
-      const [tvlRes, assetsRes, loansRes] = await Promise.all([
-        http.get("/analytics/tvl"),
-        http.get("/assets/"),
-        http.get("/loans/"),
+      const [tvl, assetsRes, cdpsRes] = await Promise.all([
+        fetchTVL(),
+        http.get("/assets"),
+        http.get("/cdps"),
       ]);
 
-      const tvl = Number((tvlRes.data as Record<string, unknown>).tvl ?? 0);
-      const assets = (assetsRes.data as Record<string, unknown>[]).length;
-      const cdps = (loansRes.data as Record<string, unknown>[]).length;
+      const assets = (assetsRes.data as unknown[]).length;
+      const cdps = (cdpsRes.data as unknown[]).length;
 
       const lines = [
         adapter.header("Indigo Protocol Stats"),
-        adapter.keyValue("TVL", `$${tvl.toLocaleString()}`),
+        adapter.keyValue("TVL", `$${tvl.tvl.toLocaleString()}`),
         adapter.keyValue("iAssets", String(assets)),
         adapter.keyValue("Active CDPs", String(cdps)),
       ];
@@ -246,9 +539,12 @@ export default function register(api: any) {
     description: "Get current APR rewards for Indigo pools",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/apr/");
-      const aprs: APRData[] = (data as Record<string, unknown>[]).map(mapAPR);
-      return text(formatAPRList(adapter, aprs));
+      // v3 returns one record per reward key, e.g. sp_iUSD_indy or stake_ada.
+      const { data } = await http.get("/v3/apr");
+      const rows = data as { key: string; value: number }[];
+      if (rows.length === 0) return text("No APR data available.");
+      const items = rows.map((r) => `${r.key}: ${Number(r.value ?? 0).toFixed(2)}% APR`);
+      return text(`${adapter.header("APR Rewards")}\n${adapter.list(items)}`);
     },
   });
 
@@ -258,7 +554,7 @@ export default function register(api: any) {
     description: "Get DEX yield farming opportunities for Indigo iAssets",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/dex/yields");
+      const { data } = await http.get("/v3/dex/yields");
       return text(adapter.codeBlock(JSON.stringify(data, null, 2)));
     },
   });
@@ -276,12 +572,14 @@ export default function register(api: any) {
       ),
     }),
     execute: async (params: { owner?: string; asset?: string }) => {
-      const query: Record<string, string> = {};
-      if (params.owner) query.owner = params.owner;
-      if (params.asset) query.asset = params.asset;
-      const { data } = await http.get("/loans/", { params: query });
-      const cdps: CDPData[] = (data as Record<string, unknown>[]).map(mapLoanToCDP);
-      return text(formatCDPList(adapter, cdps));
+      let owner: string | undefined;
+      if (params.owner) {
+        const pkh = paymentCredential(params.owner);
+        if (!pkh) return errText(adapter, badAddress(params.owner));
+        owner = pkh;
+      }
+      const cdps = await fetchCdps({ owner, asset: params.asset });
+      return text(formatCdpList(adapter, cdps));
     },
   });
 
@@ -294,31 +592,14 @@ export default function register(api: any) {
       owner: Type.String({ description: "Owner wallet address" }),
     }),
     execute: async (params: { owner: string }) => {
-      const [loansRes, assetsRes] = await Promise.all([
-        http.get("/loans/", { params: { owner: params.owner } }),
-        http.get("/assets/"),
-      ]);
+      const owner = paymentCredential(params.owner);
+      if (!owner) return errText(adapter, badAddress(params.owner));
 
-      const loans = loansRes.data as Record<string, unknown>[];
-      if (loans.length === 0)
+      const cdps = await fetchCdps({ owner });
+      if (cdps.length === 0)
         return errText(adapter, "No CDPs found for this address");
 
-      const assets = assetsRes.data as Record<string, unknown>[];
-      const priceMap = new Map<string, number>();
-      for (const a of assets) {
-        priceMap.set(
-          String(a.name ?? a.asset ?? "").toLowerCase(),
-          Number(a.price ?? 0)
-        );
-      }
-
-      const healthItems: CDPHealthData[] = loans.map((loan) => {
-        const assetName = String(loan.asset ?? loan.iasset ?? "").toLowerCase();
-        const currentPrice = priceMap.get(assetName) ?? 0;
-        return mapLoanToCDPHealth(loan, currentPrice);
-      });
-
-      const lines = healthItems.map((h) => formatCDPHealth(adapter, h));
+      const lines = cdps.map((cdp) => formatCdpHealth(adapter, cdp));
       return text(lines.join(`\n${adapter.divider()}\n`));
     },
   });
@@ -329,11 +610,8 @@ export default function register(api: any) {
     description: "Get Indigo stability pool information",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/stability-pools/");
-      const accounts: StabilityAccountData[] = (
-        data as Record<string, unknown>[]
-      ).map(mapStabilityAccount);
-      return text(formatStabilityList(adapter, accounts));
+      const { data } = await http.get("/stability-pools");
+      return text(adapter.codeBlock(JSON.stringify(data, null, 2)));
     },
   });
 
@@ -343,7 +621,7 @@ export default function register(api: any) {
     description: "Get INDY staking overview and statistics",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/staking/");
+      const { data } = await http.get("/v3/staking");
       return text(adapter.codeBlock(JSON.stringify(data, null, 2)));
     },
   });
@@ -358,15 +636,13 @@ export default function register(api: any) {
       ),
     }),
     execute: async (params: { owner?: string }) => {
-      const query: Record<string, string> = {};
-      if (params.owner) query.owner = params.owner;
-      const { data } = await http.get("/staking-positions/", {
-        params: query,
-      });
-      const positions: StakingPositionData[] = (
-        data as Record<string, unknown>[]
-      ).map(mapStakingPosition);
-      return text(formatStakingList(adapter, positions));
+      let owner: string | undefined;
+      if (params.owner) {
+        const pkh = paymentCredential(params.owner);
+        if (!pkh) return errText(adapter, badAddress(params.owner));
+        owner = pkh;
+      }
+      return text(formatStakingPositions(adapter, await fetchStakingPositions(owner)));
     },
   });
 
@@ -389,7 +665,7 @@ export default function register(api: any) {
       address: Type.String({ description: "Cardano wallet address" }),
     }),
     execute: async (params: { address: string }) => {
-      const { data } = await http.get("/blockfrost/balances", {
+      const { data } = await http.get("/v3/blockfrost/balances", {
         params: { address: params.address },
       });
       return text(adapter.codeBlock(JSON.stringify(data, null, 2)));
@@ -402,7 +678,7 @@ export default function register(api: any) {
     description: "Get the Indigo redemption order book",
     parameters: Type.Object({}),
     execute: async () => {
-      const { data } = await http.get("/order-book/");
+      const { data } = await http.get("/v3/order-book");
       return text(adapter.codeBlock(JSON.stringify(data, null, 2)));
     },
   });
@@ -423,34 +699,19 @@ export default function register(api: any) {
         const assetLower = params.asset.toLowerCase();
 
         if (assetLower === "ada") {
-          const { data } = await http.post("/ada-price/");
-          return {
-            text: formatPrice(adapter, {
-              asset: "ADA",
-              price: Number((data as Record<string, unknown>).price ?? 0),
-            }),
-          };
+          return { text: formatPrice(adapter, { asset: "ADA", price: await fetchAdaUsd() }) };
         }
 
         if (assetLower === "indy") {
-          const { data } = await http.post("/indy-price/");
-          return {
-            text: formatPrice(adapter, {
-              asset: "INDY",
-              price: Number((data as Record<string, unknown>).price ?? 0),
-            }),
-          };
+          return { text: formatPrice(adapter, { asset: "INDY", price: await fetchIndyUsd() }) };
         }
 
-        const { data } = await http.get("/assets/");
-        const assets = data as Record<string, unknown>[];
-        const match = assets.find(
-          (a) =>
-            String(a.name ?? a.asset ?? "").toLowerCase() === assetLower
+        const match = (await fetchAssetPrices()).find(
+          (p) => p.asset.toLowerCase() === assetLower
         );
         if (!match)
           return { text: formatError(adapter, { message: `Asset "${params.asset}" not found` }) };
-        return { text: formatPrice(adapter, mapAssetToPrice(match)) };
+        return { text: formatPrice(adapter, match) };
       } catch (e: any) {
         return { text: formatError(adapter, { message: e.message, code: "PRICE_ERROR" }) };
       }
@@ -463,11 +724,7 @@ export default function register(api: any) {
     description: "Get all iAsset prices",
     execute: async () => {
       try {
-        const { data } = await http.get("/assets/");
-        const prices: PriceData[] = (data as Record<string, unknown>[]).map(
-          mapAssetToPrice
-        );
-        return { text: formatPriceList(adapter, prices) };
+        return { text: formatPriceList(adapter, await fetchAssetPrices()) };
       } catch (e: any) {
         return { text: formatError(adapter, { message: e.message, code: "PRICES_ERROR" }) };
       }
@@ -480,19 +737,7 @@ export default function register(api: any) {
     description: "Show Indigo Protocol total value locked",
     execute: async () => {
       try {
-        const { data } = await http.get("/analytics/tvl");
-        const tvl: TVLData = {
-          protocol: "Indigo Protocol",
-          tvl: Number((data as Record<string, unknown>).tvl ?? 0),
-          change24h:
-            (data as Record<string, unknown>).change24h != null
-              ? Number((data as Record<string, unknown>).change24h)
-              : undefined,
-          breakdown: (data as Record<string, unknown>).breakdown as
-            | Record<string, number>
-            | undefined,
-        };
-        return { text: formatTVL(adapter, tvl) };
+        return { text: formatTVL(adapter, await fetchTVL()) };
       } catch (e: any) {
         return { text: formatError(adapter, { message: e.message, code: "TVL_ERROR" }) };
       }
@@ -517,7 +762,7 @@ export default function register(api: any) {
               message: "No wallet address provided. Pass an address or set walletAddress in plugin config.",
             }),
           };
-        const { data } = await http.get("/blockfrost/balances", {
+        const { data } = await http.get("/v3/blockfrost/balances", {
           params: { address: addr },
         });
         return { text: adapter.codeBlock(JSON.stringify(data, null, 2)) };
@@ -538,14 +783,14 @@ export default function register(api: any) {
     }),
     execute: async (params: { owner?: string }) => {
       try {
-        const owner = params.owner || defaultWallet;
-        const query: Record<string, string> = {};
-        if (owner) query.owner = owner;
-        const { data } = await http.get("/loans/", { params: query });
-        const cdps: CDPData[] = (data as Record<string, unknown>[]).map(
-          mapLoanToCDP
-        );
-        return { text: formatCDPList(adapter, cdps) };
+        const address = params.owner || defaultWallet;
+        let owner: string | undefined;
+        if (address) {
+          const pkh = paymentCredential(address);
+          if (!pkh) return { text: formatError(adapter, { message: badAddress(address) }) };
+          owner = pkh;
+        }
+        return { text: formatCdpList(adapter, await fetchCdps({ owner })) };
       } catch (e: any) {
         return { text: formatError(adapter, { message: e.message, code: "CDPS_ERROR" }) };
       }
@@ -558,7 +803,7 @@ export default function register(api: any) {
     description: "Show INDY staking overview",
     execute: async () => {
       try {
-        const { data } = await http.get("/staking/");
+        const { data } = await http.get("/v3/staking");
         return { text: adapter.codeBlock(JSON.stringify(data, null, 2)) };
       } catch (e: any) {
         return { text: formatError(adapter, { message: e.message, code: "STAKING_ERROR" }) };
@@ -572,11 +817,8 @@ export default function register(api: any) {
     description: "Show stability pool information",
     execute: async () => {
       try {
-        const { data } = await http.get("/stability-pools/");
-        const accounts: StabilityAccountData[] = (
-          data as Record<string, unknown>[]
-        ).map(mapStabilityAccount);
-        return { text: formatStabilityList(adapter, accounts) };
+        const { data } = await http.get("/stability-pools");
+        return { text: adapter.codeBlock(JSON.stringify(data, null, 2)) };
       } catch (e: any) {
         return { text: formatError(adapter, { message: e.message, code: "POOLS_ERROR" }) };
       }
